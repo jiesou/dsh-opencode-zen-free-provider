@@ -2,10 +2,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import { readFile, mkdir, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { assertUsableApiKey, errorChain, resolveRetryPolicy, RetryPolicySchema } from '@deepseek-ai/dsh-llm'
+import { errorChain, INVALID_CREDENTIAL_CODE, LlmError, resolveRetryPolicy, RetryPolicySchema } from '@deepseek-ai/dsh-llm'
 import type { RetryPolicyConfig } from '@deepseek-ai/dsh-llm'
 import { PiAiAdapter, type ResolvedPiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai'
-import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import { credentialRef, normalizeApiKey } from '@deepseek-ai/dsh-credentials'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
 // Augments Context with `fiber.entry` and the `loader/volatile-update` event.
 import type {} from '@deepseek-ai/cordis-plugin-loader'
@@ -657,8 +657,12 @@ export async function apply(ctx: Context, config: LiveConfig): Promise<void> {
       apiKeyEnv: credentialRef('OPENCODE_ZEN_FREE_API_KEY'),
       streamIdleTimeoutMs: 300_000,
       maxRequestImageBytes: opts.maxRequestImageBytes ?? DEFAULT_MAX_REQUEST_IMAGE_BYTES,
+      // Resolved-profile image defaults, mirroring dsh-llm-pi-ai's own.
+      maxRequestImages: 50,
+      imageOffloadCountQuantum: 10,
+      requestImageBudgetCount: 20,
       requestImagePixelBudget: 4_194_304,
-      requestImageMaxBytes: opts.requestImageMaxBytes ?? DEFAULT_REQUEST_IMAGE_MAX_BYTES,
+      maxImageBytes: opts.requestImageMaxBytes ?? DEFAULT_REQUEST_IMAGE_MAX_BYTES,
       retryPolicy: resolveRetryPolicy(opts.retryPolicy, `${name}: retryPolicy`),
       piProvider: piProvider as any,
       modelErrors: new Map(),
@@ -679,7 +683,16 @@ export async function apply(ctx: Context, config: LiveConfig): Promise<void> {
       const credentials = ctx.get('credentials')
       if (credentials !== undefined) {
         const hit = await credentials.resolve(profile.apiKeyEnv!)
-        if (hit !== undefined) return assertUsableApiKey(hit.value, name, String(profile.apiKeyEnv))
+        if (hit !== undefined) {
+          const checked = normalizeApiKey(hit.value)
+          if (checked.ok) return checked.value
+          throw new LlmError(
+            checked.reason === 'empty'
+              ? `${name}: the API key resolved from ${String(profile.apiKeyEnv)} is blank`
+              : `${name}: the API key resolved from ${String(profile.apiKeyEnv)} contains characters no HTTP header can carry`,
+            INVALID_CREDENTIAL_CODE,
+          )
+        }
       }
       // OpenCode Zen accepts the public route without a user API key.
       return 'public'
